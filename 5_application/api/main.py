@@ -2,6 +2,15 @@ import os
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from pymongo import MongoClient
+from pathlib import Path
+import joblib
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel
+
+
+
+
 
 load_dotenv()                                            # lit le fichier .env
 db = MongoClient(os.getenv("MONGO_URI"))["cinema"]       # connexion à MongoDB Atlas
@@ -46,3 +55,47 @@ def stats_realisateurs():
     for r in realisateurs:
         r["personne_id"] = r.pop("_id")
     return realisateurs
+
+
+
+
+# Chargement du modèle de machine learning (une seule fois, au démarrage de l'API)
+sauvegarde = joblib.load(Path(__file__).parent / "modeles" / "regression_recettes.joblib")
+modele = sauvegarde["modele"]
+variables = sauvegarde["variables"]
+
+
+class ProjetFilm(BaseModel):
+    """Description d'un projet de film, connue avant sa sortie."""
+    budget: float               # en dollars
+    duree_min: int
+    mois: int                   # mois de sortie, de 1 à 12
+    annee: int
+    saga: bool                  # le film fait-il partie d'une saga ?
+    anglais: bool               # le film est-il en anglais ?
+    genres: list[str]           # par exemple ["Aventure", "Action"]
+
+
+@app.post("/prediction")
+def prediction(projet: ProjetFilm):
+    """Estime les recettes d'un film avant sa sortie."""
+    # On construit une ligne avec toutes les variables du modèle, à 0 par défaut
+    ligne = {v: 0 for v in variables}
+    ligne["log_budget"] = np.log10(projet.budget)
+    ligne["duree_min"] = projet.duree_min
+    ligne["mois"] = projet.mois
+    ligne["annee"] = projet.annee
+    ligne["saga"] = int(projet.saga)
+    ligne["anglais"] = int(projet.anglais)
+    for genre in projet.genres:
+        if f"genre_{genre}" in ligne:
+            ligne[f"genre_{genre}"] = 1
+
+    log_recettes = modele.predict(pd.DataFrame([ligne])[variables])[0]
+    recettes = 10 ** log_recettes        # on annule le logarithme pour revenir en dollars
+
+    return {
+        "recettes_estimees_M$": round(recettes / 1e6, 1),
+        "fourchette_M$": [round(recettes / 2.5 / 1e6, 1), round(recettes * 2.5 / 1e6, 1)],
+        "rentabilite_estimee": round(recettes / projet.budget, 2),
+    }
