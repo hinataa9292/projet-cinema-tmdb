@@ -16,14 +16,17 @@ def appeler(route):
 
 # Vérifie que l'API tourne avant d'aller plus loin
 try:
-    requests.get(API, timeout=3)
+    requests.get(API, timeout=10)
 except requests.exceptions.ConnectionError:
     st.error("L'API ne répond pas. Lance-la d'abord avec uvicorn.")
+    st.stop()
+except requests.exceptions.Timeout:
+    st.warning("L'API est en train de démarrer (chargement du modèle). Patiente quelques secondes puis appuie sur R.")
     st.stop()
 
 # Menu de navigation à gauche
 st.sidebar.title("🎬 Cinéma")
-page = st.sidebar.radio("Navigation", ["Explorer le marché", "Estimer un projet"])
+page = st.sidebar.radio("Navigation", ["Explorer le marché", "Estimer un projet", "Films similaires"])
 
 
 # ---------------------------------------------------------------- Page 1
@@ -39,19 +42,19 @@ if page == "Explorer le marché":
         fig = px.bar(genres.sort_values("nb_films"), x="nb_films", y="genre", orientation="h",
                      title="Nombre de films par genre",
                      labels={"nb_films": "Nombre de films", "genre": ""})
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     with col2:
         fig = px.bar(genres.sort_values("recettes_M"), x="recettes_M", y="genre", orientation="h",
                      title="Recettes moyennes par genre (M$)",
                      labels={"recettes_M": "Recettes moyennes (M$)", "genre": ""})
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
     annees = appeler("/stats/annees")
     fig = px.line(annees, x="annee", y="rentabilite_mediane", markers=True,
                   title="Rentabilité médiane des films par année (recettes ÷ budget)",
                   labels={"annee": "Année", "rentabilite_mediane": "Rentabilité (×)"})
     fig.add_hline(y=1, line_dash="dash", line_color="red", annotation_text="Seuil de rentabilité")
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     st.subheader("Les réalisateurs les mieux notés")
     realisateurs = appeler("/stats/realisateurs")
@@ -59,7 +62,7 @@ if page == "Explorer le marché":
 
 
 # ---------------------------------------------------------------- Page 2
-else:
+elif page == "Estimer un projet":
     st.title("Estimer les recettes d'un projet de film")
     st.caption("Estimation à partir d'informations connues avant la sortie (régression linéaire)")
 
@@ -90,3 +93,52 @@ else:
         c3.metric("Rentabilité estimée", f"× {resultat['rentabilite_estimee']}")
         st.info("Le modèle explique environ la moitié des écarts de recettes entre films : "
                 "il donne un ordre de grandeur, pas un chiffre exact.")
+
+
+# ---------------------------------------------------------------- Page 3
+elif page == "Films similaires":
+    st.title("Films similaires")
+    st.caption("Recherche vectorielle sur les résumés des films (MongoDB Atlas Vector Search)")
+
+    def afficher_resultats(reponse):
+        """Affiche le tableau renvoyé par l'API, ou le message d'erreur."""
+        if reponse.status_code == 404:
+            st.error(reponse.json()["detail"])
+            return
+        resultats = pd.DataFrame(reponse.json())
+        resultats["genres"] = resultats["genres"].str.join(", ")     # liste → texte lisible
+        resultats["score"] = (resultats["score"] * 100).round(1)      # 0.83 → 83.0
+        st.dataframe(
+            resultats[["titre", "annee", "genres", "note_moyenne", "score"]],
+            hide_index=True,
+            column_config={"score": st.column_config.ProgressColumn(
+                "Similarité (%)", min_value=0, max_value=100, format="%.1f")}
+        )
+        st.info("La similarité porte sur le résumé uniquement : elle rapproche des histoires, "
+                "pas forcément le même style ou le même public.")
+
+    @st.cache_data
+    def liste_titres():
+        """Liste des titres pour le menu déroulant."""
+        return requests.get(f"{API}/titres").json()
+
+    onglet_film, onglet_texte = st.tabs(["À partir d'un film", "Décrire une histoire"])
+
+    # Onglet 1 : on part d'un film existant
+    with onglet_film:
+        titre = st.selectbox("Choisis un film (tu peux taper pour chercher)", liste_titres())
+        nombre = st.slider("Nombre de films", 3, 10, 5, key="nombre_film")
+        if st.button("Chercher", key="bouton_film"):
+            afficher_resultats(requests.get(f"{API}/similaires",
+                                            params={"titre": titre, "nombre": nombre}))
+
+    # Onglet 2 : l'utilisateur décrit l'histoire avec ses propres mots
+    with onglet_texte:
+        st.caption("Décris une **histoire** (personnages, situation, thème). "
+                   "Pour une question sur des personnes ou des chiffres, utilise l'Assistant.")
+        texte = st.text_area("Décris l'histoire que tu cherches",
+                             placeholder="Ex : un voleur qui s'infiltre dans les rêves des gens pour voler leurs secrets")
+        nombre_texte = st.slider("Nombre de films", 3, 10, 5, key="nombre_texte")
+        if st.button("Rechercher", key="bouton_texte") and texte:
+            afficher_resultats(requests.get(f"{API}/recherche",
+                                            params={"texte": texte, "nombre": nombre_texte}))

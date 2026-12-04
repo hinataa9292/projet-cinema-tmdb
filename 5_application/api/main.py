@@ -1,13 +1,13 @@
 import os
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pymongo import MongoClient
 from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel
-
+from sentence_transformers import SentenceTransformer
 
 
 
@@ -99,3 +99,59 @@ def prediction(projet: ProjetFilm):
         "fourchette_M$": [round(recettes / 2.5 / 1e6, 1), round(recettes * 2.5 / 1e6, 1)],
         "rentabilite_estimee": round(recettes / projet.budget, 2),
     }
+
+
+# ---------- Films similaires (recherche vectorielle) ----------
+@app.get("/similaires")
+def similaires(titre: str, nombre: int = 5):
+    """Renvoie les films dont le résumé ressemble le plus à celui du film demandé."""
+    film = db["films"].find_one({"titre": titre, "vecteur": {"$exists": True}},
+                                {"titre": 1, "vecteur": 1})
+    if film is None:
+        # 404 = « introuvable » : le front pourra afficher un message clair
+        raise HTTPException(status_code=404, detail=f"Film « {titre} » introuvable ou sans résumé")
+
+    pipeline = [
+        {"$vectorSearch": {
+            "index": "index_vecteurs",
+            "path": "vecteur",
+            "queryVector": film["vecteur"],
+            "numCandidates": 200,
+            "limit": nombre + 1
+        }},
+        {"$match": {"_id": {"$ne": film["_id"]}}},
+        {"$project": {"_id": 0, "titre": 1, "annee": 1, "genres": 1, "note_moyenne": 1,
+                      "score": {"$meta": "vectorSearchScore"}}}
+    ]
+    return list(db["films"].aggregate(pipeline))
+
+
+
+# ---------- Liste des titres (pour le menu déroulant du front) ----------
+@app.get("/titres")
+def titres():
+    """Renvoie la liste triée des titres des films qui ont un vecteur."""
+    return sorted(db["films"].distinct("titre", {"vecteur": {"$exists": True}}))
+
+
+
+# ---------- Recherche libre par description ----------
+# Même modèle que dans le notebook : la phrase et les résumés sont dans le même "espace"
+modele_texte = SentenceTransformer("paraphrase-multilingual-MiniLM-L12-v2")
+
+@app.get("/recherche")
+def recherche(texte: str, nombre: int = 5):
+    """Renvoie les films dont le résumé correspond le mieux à une description libre."""
+    vecteur = modele_texte.encode(texte, normalize_embeddings=True).tolist()
+    pipeline = [
+        {"$vectorSearch": {
+            "index": "index_vecteurs",
+            "path": "vecteur",
+            "queryVector": vecteur,       # le vecteur de la phrase tapée
+            "numCandidates": 200,
+            "limit": nombre
+        }},
+        {"$project": {"_id": 0, "titre": 1, "annee": 1, "genres": 1, "note_moyenne": 1,
+                      "score": {"$meta": "vectorSearchScore"}}}
+    ]
+    return list(db["films"].aggregate(pipeline))
