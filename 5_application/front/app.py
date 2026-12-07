@@ -26,7 +26,7 @@ except requests.exceptions.Timeout:
 
 # Menu de navigation à gauche
 st.sidebar.title("🎬 Cinéma")
-page = st.sidebar.radio("Navigation", ["Explorer le marché", "Estimer un projet", "Films similaires"])
+page = st.sidebar.radio("Navigation", ["Explorer le marché", "Estimer un projet", "Films similaires", "Assistant IA"])
 
 
 # ---------------------------------------------------------------- Page 1
@@ -142,3 +142,36 @@ elif page == "Films similaires":
         if st.button("Rechercher", key="bouton_texte") and texte:
             afficher_resultats(requests.get(f"{API}/recherche",
                                             params={"texte": texte, "nombre": nombre_texte}))
+
+
+
+# ---------------------------------------------------------------- Page 4
+elif page == "Assistant IA":
+    st.title("Assistant IA")
+    st.caption("Pose une question en français. L'assistant (Qwen 2.5 3B, exécuté en local) choisit "
+               "la bonne analyse et répond uniquement à partir des données du projet.")
+
+    # L'historique de la conversation est gardé en mémoire tant que la page est ouverte
+    if "historique" not in st.session_state:
+        st.session_state.historique = []
+
+    # Affiche les messages précédents
+    for message in st.session_state.historique:
+        with st.chat_message(message["role"]):
+            st.write(message["contenu"])
+            if message.get("donnees") is not None:
+                with st.expander("Voir la source des données"):
+                    st.write(f"Outil : **{message['outil']}** | critère : **{message['critere']}**")
+                    st.json(message["donnees"])
+
+    # Barre de question en bas de la page
+    question = st.chat_input("Ex : Quel genre est le plus rentable ?")
+    if question:
+        st.session_state.historique.append({"role": "user", "contenu": question})
+        with st.spinner("L'assistant réfléchit…"):
+            r = requests.post(f"{API}/assistant", json={"question": question}).json()
+        st.session_state.historique.append({
+            "role": "assistant", "contenu": r["reponse"],
+            "outil": r["outil"], "critere": r["critere"], "donnees": r["donnees"],
+        })
+        st.rerun()                     # réaffiche la page avec la nouvelle réponse
